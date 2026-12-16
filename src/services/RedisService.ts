@@ -1,11 +1,16 @@
 import {
     DockerService,
-    FileSystem,
     Injectable,
+    Optional,
     PluginConfigService,
-    ProxyService
+    ProxyService,
+    ReadStreamService,
+    StdinService,
+    StderrService,
+    WriteStreamService
 } from "@wocker/core";
-import {promptInput, promptConfirm, promptSelect} from "@wocker/utils";
+import {FileSystem} from "@wocker/helpers";
+import {promptInput, promptConfirm, promptSelect} from "@wocker/prompts";
 import CliTable from "cli-table3";
 import {RedisPluginConfig} from "../makes/RedisPluginConfig";
 import {Service, ServiceProps} from "../makes/Service";
@@ -20,7 +25,11 @@ export class RedisService {
     public constructor(
         protected readonly dockerService: DockerService,
         protected readonly proxyService: ProxyService,
-        protected readonly pluginConfigService: PluginConfigService
+        protected readonly pluginConfigService: PluginConfigService,
+        @Optional()
+        protected readonly stdinService: StdinService = new ReadStreamService(process.stdin),
+        @Optional()
+        protected readonly stderrService: StderrService = new WriteStreamService(process.stderr)
     ) {}
 
     public get config(): RedisPluginConfig {
@@ -371,5 +380,38 @@ export class RedisService {
     public async changeDomain(domain: string): Promise<void> {
         this.config.admin.domain = domain;
         this.config.save();
+    }
+
+    public async uninstall(): Promise<void> {
+        await this.dockerService.removeContainer(this.commander);
+
+        const localServices = this.config.services.filter((service) => !service.isExternal);
+
+        for(const service of localServices) {
+            await this.dockerService.removeContainer(service.containerName);
+        }
+
+        if(localServices.length === 0) {
+            this.fs.rm("", {recursive: true, force: true});
+            return;
+        }
+
+        const remove = this.stdinService.isTTY && await promptConfirm({
+            message: "Remove all Redis services with their data? This action cannot be undone.",
+            default: false
+        });
+
+        if(!remove) {
+            this.stderrService.write(`Redis data is kept: services volumes and ${this.fs.path()}\n`);
+            return;
+        }
+
+        for(const service of localServices) {
+            if(service.storage === StorageType.VOLUME && service.volume === service.defaultVolumeName && await this.dockerService.hasVolume(service.volume)) {
+                await this.dockerService.rmVolume(service.volume);
+            }
+        }
+
+        this.fs.rm("", {recursive: true, force: true});
     }
 }

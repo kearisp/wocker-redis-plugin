@@ -31,8 +31,9 @@
         "make-coverage-badge": "make-coverage-badge"
     },
     "dependencies": {
-        "@wocker/core": "^1.0.25",
-        "@wocker/utils": "^2.0.11",
+        "@wocker/core": "^1.2.0",
+        "@wocker/helpers": "^1.2.0",
+        "@wocker/prompts": "^1.0.4",
         "cli-table3": "^0.6.5"
     },
     "devDependencies": {

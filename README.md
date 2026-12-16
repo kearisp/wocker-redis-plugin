@@ -8,7 +8,7 @@
 
 [![npm total downloads](https://img.shields.io/npm/dt/@wocker/redis-plugin.svg)](https://www.npmjs.com/package/@wocker/redis-plugin)
 [![bundle size](https://img.shields.io/bundlephobia/minzip/@wocker/redis-plugin)](https://bundlephobia.com/package/@wocker/redis-plugin)
-![Coverage](https://gist.githubusercontent.com/kearisp/f17f46c6332ea3bb043f27b0bddefa9f/raw/coverage-wocker-redis-plugin-latest.svg)
+[![Coverage](https://gist.githubusercontent.com/kearisp/f17f46c6332ea3bb043f27b0bddefa9f/raw/coverage-wocker-redis-plugin-latest.svg)](https://github.com/kearisp/wocker-redis-plugin/actions/workflows/publish-latest.yml)
 
 > ⚠️ **This plugin is deprecated.** It is replaced by the [db plugin](https://www.npmjs.com/package/@wocker/db-plugin) (provider `redis`). It still works, but it gets no new features or fixes.
 >
