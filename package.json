@@ -33,7 +33,7 @@
     "dependencies": {
         "@wocker/core": "^1.2.0",
         "@wocker/helpers": "^1.2.0",
-        "@wocker/prompts": "^1.0.4",
+        "@wocker/prompts": "^1.0.3",
         "cli-table3": "^0.6.5"
     },
     "devDependencies": {
