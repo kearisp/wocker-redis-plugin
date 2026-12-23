@@ -20,7 +20,9 @@
 > ws plugin:remove redis
 > ```
 >
-> The migration copies only the configs: the containers and the data stay where they are and are shared with the db plugin. After it, don't run `ws redis:destroy` — it removes the data the migrated instance uses. Also keep `<data dir>/plugins/redis/`: the db plugin stores the data of Redis instances on the filesystem storage there.
+> The migration copies only the configs: the containers and the data stay where they are and are shared with the db plugin. After it, don't run `ws redis:destroy` — it removes the data the migrated instance uses. Data on the filesystem storage is kept in `<data dir>/db/redis/<name>`. Data from the old location, `<data dir>/plugins/redis/<name>`, is moved there when the service is started, so don't delete the old directory by hand before that. Moving the data needs the db plugin 1.0.1 or newer: 1.0.0 looks for it only in the old location.
+>
+> If you don't need the db plugin, run `ws redis:destroy <name>` for each Redis service before `ws plugin:remove redis`: removing the plugin leaves the containers and the data in place.
 
 ## Installation
 

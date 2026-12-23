@@ -1,12 +1,11 @@
 import {
+    AppFileSystemService,
     DockerService,
     Injectable,
     Optional,
     PluginConfigService,
     ProxyService,
-    ReadStreamService,
-    StdinService,
-    StderrService,
+    StdoutService,
     WriteStreamService
 } from "@wocker/core";
 import {FileSystem} from "@wocker/helpers";
@@ -15,6 +14,7 @@ import CliTable from "cli-table3";
 import {RedisPluginConfig} from "../makes/RedisPluginConfig";
 import {Service, ServiceProps} from "../makes/Service";
 import {StorageType} from "../types";
+import {MIGRATION_MARKER, MIGRATION_SCRIPT, REDIS_DATA_DIR} from "../env";
 
 
 @Injectable()
@@ -26,10 +26,9 @@ export class RedisService {
         protected readonly dockerService: DockerService,
         protected readonly proxyService: ProxyService,
         protected readonly pluginConfigService: PluginConfigService,
+        protected readonly appFs: AppFileSystemService,
         @Optional()
-        protected readonly stdinService: StdinService = new ReadStreamService(process.stdin),
-        @Optional()
-        protected readonly stderrService: StderrService = new WriteStreamService(process.stderr)
+        protected readonly stdoutService: StdoutService = new WriteStreamService(process.stdout)
     ) {}
 
     public get config(): RedisPluginConfig {
@@ -42,6 +41,10 @@ export class RedisService {
 
     public get fs(): FileSystem {
         return this.pluginConfigService.fs;
+    }
+
+    protected get dataFs(): FileSystem {
+        return this.appFs.cd(REDIS_DATA_DIR);
     }
 
     public async create(serviceProps: Partial<ServiceProps> = {}): Promise<void> {
@@ -97,7 +100,7 @@ export class RedisService {
         this.config.setService(service);
         this.config.save();
 
-        console.info(`Service "${service.name}" created`);
+        this.stdoutService.write(`Service "${service.name}" created\n`);
     }
 
     public async destroy(name: string, yes?: boolean, force?: boolean): Promise<void> {
@@ -129,8 +132,14 @@ export class RedisService {
             }
 
             case StorageType.FS: {
-                if(this.fs.exists(service.name)) {
+                if(this.hasOldData(service)) {
                     this.fs.rm(service.name, {
+                        recursive: true
+                    });
+                }
+
+                if(this.dataFs.exists(service.name)) {
+                    this.dataFs.rm(service.name, {
                         recursive: true
                     });
                 }
@@ -161,6 +170,10 @@ export class RedisService {
             return;
         }
 
+        if(service.storage === StorageType.FS && this.hasOldData(service)) {
+            await this.migrateData(service);
+        }
+
         let container = await this.dockerService.getContainer(service.containerName);
 
         if(restart && container) {
@@ -182,11 +195,11 @@ export class RedisService {
 
                 case StorageType.FS:
                 default: {
-                    this.fs.mkdir(service.name, {
+                    this.dataFs.mkdir(service.name, {
                         recursive: true
                     });
 
-                    volumes.push(`${this.fs.path(service.name)}:/data`);
+                    volumes.push(`${this.dataFs.path(service.name)}:/data`);
                     break;
                 }
             }
@@ -218,8 +231,80 @@ export class RedisService {
         if(!Running) {
             await container.start();
 
-            console.info(`Redis "${service.name}" service started`);
+            this.stdoutService.write(`Redis "${service.name}" service started\n`);
         }
+    }
+
+    // The old location also has config.json of the plugin, so a file is not a data directory.
+    protected hasOldData(service: Service): boolean {
+        return this.fs.exists(service.name) && this.fs.stat(service.name).isDirectory();
+    }
+
+    protected async migrateData(service: Service): Promise<void> {
+        const oldPath = this.fs.path(service.name),
+              newPath = this.dataFs.path(service.name),
+              containerName = `redis-${service.name}-migration.ws`;
+
+        if(this.dataFs.exists(service.name)) {
+            const files = this.dataFs.readdir(service.name);
+
+            if(this.fs.readdir(service.name).length > 0 && files.length > 0 && !files.includes(MIGRATION_MARKER)) {
+                throw new Error(`Can't move data of "${service.name}" from ${oldPath}: ${newPath} is not empty`);
+            }
+        }
+
+        // Redis writes its dump on shutdown, so it has to be stopped before the data is moved.
+        await this.dockerService.removeContainer(service.containerName);
+
+        if(await this.dockerService.getContainer(service.containerName)) {
+            throw new Error(`Can't move data of "${service.name}": failed to remove container ${service.containerName}`);
+        }
+
+        if(this.fs.readdir(service.name).length > 0) {
+            this.stdoutService.write(`Moving data of "${service.name}" from ${oldPath} to ${newPath}\n`);
+
+            this.dataFs.mkdir(service.name, {
+                recursive: true
+            });
+
+            await this.dockerService.removeContainer(containerName);
+            await this.dockerService.pullImage(service.image);
+
+            // The files belong to the user of the container, so the host user may have no rights to move them.
+            const container = await this.dockerService.createContainer({
+                name: containerName,
+                image: service.image,
+                user: "root",
+                entrypoint: ["sh", "-c", MIGRATION_SCRIPT],
+                internal: true,
+                volumes: [
+                    `${oldPath}:/old`,
+                    `${newPath}:/new`
+                ]
+            });
+
+            try {
+                await container.start();
+
+                const {StatusCode} = await container.wait();
+
+                if(StatusCode !== 0) {
+                    const logs = await container.logs({
+                        stdout: true,
+                        stderr: true
+                    });
+
+                    throw new Error(`Failed to move data of "${service.name}" from ${oldPath} to ${newPath}: ${logs.toString().trim()}`);
+                }
+            }
+            finally {
+                await this.dockerService.removeContainer(containerName);
+            }
+        }
+
+        this.fs.rm(service.name, {
+            recursive: true
+        });
     }
 
     public async upgrade(name?: string, serviceProps: Partial<ServiceProps> = {}): Promise<void> {
@@ -350,7 +435,7 @@ export class RedisService {
             await container.start();
             await this.proxyService.start();
 
-            console.info(`Redis commander started at http://${this.config.admin.domain}`);
+            this.stdoutService.write(`Redis commander started at http://${this.config.admin.domain}\n`);
         }
     }
 
@@ -380,38 +465,5 @@ export class RedisService {
     public async changeDomain(domain: string): Promise<void> {
         this.config.admin.domain = domain;
         this.config.save();
-    }
-
-    public async uninstall(): Promise<void> {
-        await this.dockerService.removeContainer(this.commander);
-
-        const localServices = this.config.services.filter((service) => !service.isExternal);
-
-        for(const service of localServices) {
-            await this.dockerService.removeContainer(service.containerName);
-        }
-
-        if(localServices.length === 0) {
-            this.fs.rm("", {recursive: true, force: true});
-            return;
-        }
-
-        const remove = this.stdinService.isTTY && await promptConfirm({
-            message: "Remove all Redis services with their data? This action cannot be undone.",
-            default: false
-        });
-
-        if(!remove) {
-            this.stderrService.write(`Redis data is kept: services volumes and ${this.fs.path()}\n`);
-            return;
-        }
-
-        for(const service of localServices) {
-            if(service.storage === StorageType.VOLUME && service.volume === service.defaultVolumeName && await this.dockerService.hasVolume(service.volume)) {
-                await this.dockerService.rmVolume(service.volume);
-            }
-        }
-
-        this.fs.rm("", {recursive: true, force: true});
     }
 }

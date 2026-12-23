@@ -1,4 +1,4 @@
-import {Plugin, PluginConfigService, OnPluginUninstall} from "@wocker/core";
+import {Plugin, PluginConfigService} from "@wocker/core";
 import {RedisController} from "./controller/RedisController";
 import {RedisService} from "./services/RedisService";
 
@@ -11,12 +11,4 @@ import {RedisService} from "./services/RedisService";
         RedisService
     ]
 })
-export default class RedisPlugin implements OnPluginUninstall {
-    public constructor(
-        protected readonly redisService: RedisService
-    ) {}
-
-    public async onPluginUninstall(): Promise<void> {
-        await this.redisService.uninstall();
-    }
-}
+export default class RedisPlugin {}
