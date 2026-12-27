@@ -1,4 +1,4 @@
-import {describe, it, expect, beforeAll} from "@jest/globals";
+import {describe, it, expect, beforeAll, afterEach, jest} from "@jest/globals";
 import Path from "path";
 import {vol} from "memfs";
 import {
@@ -14,6 +14,7 @@ import DockerMockModule, {Fixtures} from "@wocker/docker-mock-module";
 import {Test} from "@wocker/testing";
 import {RedisService} from "./RedisService";
 import {StorageType} from "../types";
+import {MIGRATION_MARKER} from "../env";
 
 
 describe("RedisService", (): void => {
@@ -152,5 +153,125 @@ describe("RedisService", (): void => {
 
         await redisService.stop("secured");
         await redisService.destroy("secured", true, true);
+    });
+
+    describe("data directory", (): void => {
+        const OLD_DIR = "/wocker-test/plugins/redis/moved";
+        const NEW_DIR = "/wocker-test/db/redis/moved";
+
+        const mockMigration = (statusCode: number = 0) => {
+            const dockerService = context.get(DockerService);
+            const createContainer = dockerService.createContainer.bind(dockerService);
+
+            return jest.spyOn(dockerService, "createContainer").mockImplementation(async (params) => {
+                if(params.name !== "redis-moved-migration.ws") {
+                    return createContainer(params);
+                }
+
+                return {
+                    start: async () => {
+                        if(statusCode === 0) {
+                            vol.cpSync(OLD_DIR, NEW_DIR, {recursive: true});
+                            vol.rmSync(`${OLD_DIR}/dump.rdb`);
+                        }
+                    },
+                    wait: async () => ({StatusCode: statusCode}),
+                    logs: async () => Buffer.from("No space left on device")
+                } as any;
+            });
+        };
+
+        const createService = () => redisService.create({
+            name: "moved",
+            storage: StorageType.FS,
+            containerPort: 16382
+        });
+
+        afterEach(async (): Promise<void> => {
+            jest.restoreAllMocks();
+
+            await redisService.destroy("moved", true, true);
+
+            expect(vol.existsSync(OLD_DIR)).toBe(false);
+            expect(vol.existsSync(NEW_DIR)).toBe(false);
+        });
+
+        it("should keep data of a new service in db/redis", async (): Promise<void> => {
+            const spy = mockMigration();
+
+            await createService();
+            await redisService.start("moved");
+
+            expect(spy).toHaveBeenCalledTimes(1);
+            expect(spy.mock.calls[0][0].volumes).toEqual([`${NEW_DIR}:/data`]);
+            expect(vol.existsSync(OLD_DIR)).toBe(false);
+        });
+
+        it("should move data from the old directory and recreate the running container", async (): Promise<void> => {
+            await createService();
+            await redisService.start("moved");
+
+            vol.mkdirSync(OLD_DIR, {recursive: true});
+            vol.writeFileSync(`${OLD_DIR}/dump.rdb`, "data");
+
+            const spy = mockMigration();
+
+            await redisService.start("moved");
+
+            expect(spy.mock.calls.map(([params]) => params.volumes)).toEqual([
+                [`${OLD_DIR}:/old`, `${NEW_DIR}:/new`],
+                [`${NEW_DIR}:/data`]
+            ]);
+            expect(vol.existsSync(OLD_DIR)).toBe(false);
+            expect(vol.readFileSync(`${NEW_DIR}/dump.rdb`, "utf8")).toBe("data");
+        });
+
+        it("should not overwrite data in the new directory", async (): Promise<void> => {
+            const spy = mockMigration();
+
+            await createService();
+
+            vol.mkdirSync(OLD_DIR, {recursive: true});
+            vol.mkdirSync(NEW_DIR, {recursive: true});
+            vol.writeFileSync(`${OLD_DIR}/dump.rdb`, "old");
+            vol.writeFileSync(`${NEW_DIR}/dump.rdb`, "new");
+
+            await expect(redisService.start("moved")).rejects.toThrow("is not empty");
+
+            expect(spy).not.toHaveBeenCalled();
+            expect(vol.readFileSync(`${OLD_DIR}/dump.rdb`, "utf8")).toBe("old");
+            expect(vol.readFileSync(`${NEW_DIR}/dump.rdb`, "utf8")).toBe("new");
+        });
+
+        it("should repeat an interrupted move", async (): Promise<void> => {
+            mockMigration();
+
+            await createService();
+
+            vol.mkdirSync(OLD_DIR, {recursive: true});
+            vol.mkdirSync(NEW_DIR, {recursive: true});
+            vol.writeFileSync(`${OLD_DIR}/dump.rdb`, "data");
+            vol.writeFileSync(`${NEW_DIR}/dump.rdb`, "da");
+            vol.writeFileSync(`${NEW_DIR}/${MIGRATION_MARKER}`, "");
+
+            await redisService.start("moved");
+
+            expect(vol.existsSync(OLD_DIR)).toBe(false);
+            expect(vol.readFileSync(`${NEW_DIR}/dump.rdb`, "utf8")).toBe("data");
+        });
+
+        it("should keep the old directory and not start redis when the move fails", async (): Promise<void> => {
+            const spy = mockMigration(1);
+
+            await createService();
+
+            vol.mkdirSync(OLD_DIR, {recursive: true});
+            vol.writeFileSync(`${OLD_DIR}/dump.rdb`, "data");
+
+            await expect(redisService.start("moved")).rejects.toThrow("No space left on device");
+
+            expect(spy).toHaveBeenCalledTimes(1);
+            expect(vol.readFileSync(`${OLD_DIR}/dump.rdb`, "utf8")).toBe("data");
+        });
     });
 });
